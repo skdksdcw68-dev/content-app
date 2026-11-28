@@ -5,6 +5,54 @@ import SwiftUI
 /// tall "Trending today" posters whose words light up one after another, and
 /// the quiet "Post for me every day" row at the bottom.
 
+// MARK: - Greeting
+
+/// The top of Home in the redesign Abel approved on 27 Nov 2026 (her
+/// "redesigning Spotify" reel): "Good evening, Abel" on the same line as
+/// Upgrade and the photo, and under it what the row below is for. Drawn by
+/// the page, so it scrolls away with it.
+struct HomeGreeting: View {
+    @Environment(AppSession.self) private var session
+    /// Whether there is anything made yet to pick up.
+    let hasVideos: Bool
+
+    private var greeting: String {
+        let hour = Calendar.current.component(.hour, from: .now)
+        let time = switch hour {
+        case 5..<12:  "Good morning"
+        case 12..<18: "Good afternoon"
+        default:      "Good evening"
+        }
+        guard let first = session.displayName?.split(separator: " ").first else { return time }
+        return "\(time), \(first)"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 14) {
+                Text(greeting)
+                    .font(.system(size: 30, weight: .heavy))
+                    .tracking(-0.5)
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityAddTraits(.isHeader)
+                if session.subscription?.isPro != true {
+                    Button("Upgrade") { session.showingPaywall = true }
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(Theme.accent)
+                        .buttonStyle(.plain)
+                        .frame(minHeight: 44)
+                }
+                SettingsAvatarButton()
+            }
+            Text(hasVideos ? "Pick up where you left off" : "Make your first video")
+                .font(.system(size: 17))
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
 // MARK: - Section header
 
 /// "Trending today" (with its live red dot), "Your videos", and so on: 22 pt
@@ -85,9 +133,9 @@ struct HomeTrendingSection: View {
             HStack(alignment: .top, spacing: 12) {
                 if loading {
                     ForEach(0..<3, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 26, style: .continuous)
+                        RoundedRectangle(cornerRadius: 26 * TrendPosterCard.scale, style: .continuous)
                             .fill(Color.track)
-                            .frame(width: 244, height: 348)
+                            .frame(width: 244 * TrendPosterCard.scale, height: 348 * TrendPosterCard.scale)
                             .breathing()
                     }
                 } else {
@@ -122,6 +170,10 @@ struct HomeTrendingSection: View {
 private struct TrendPosterCard: View {
     let trend: TrendCard
     let rank: Int
+
+    /// Drawn at 244 x 348 and shown at four fifths, so it sits lower and
+    /// smaller under your own videos (the 27 Nov 2026 redesign).
+    static let scale: CGFloat = 0.8
 
     private static let backgrounds: [Color] = [
         Color(red: 0.106, green: 0.078, blue: 0.188),
@@ -198,6 +250,8 @@ private struct TrendPosterCard: View {
         .frame(width: 244, height: 348)
         .clipShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
         .contentShape(RoundedRectangle(cornerRadius: 26, style: .continuous))
+        .scaleEffect(Self.scale, anchor: .topLeading)
+        .frame(width: 244 * Self.scale, height: 348 * Self.scale, alignment: .topLeading)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Number \(rank), \(trend.kind): \(trend.title). Make this")
     }

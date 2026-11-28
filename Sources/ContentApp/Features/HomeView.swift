@@ -1,18 +1,14 @@
 import AVKit
 import SwiftUI
 
-/// Home, in Photoroom's shape -- the reference Abel picked on 23 Sep 2026
-/// ("the 2nd looks the best fit for us"). Its order, not its screen:
+/// Home, as redesigned on 27 Nov 2026 from a "redesigning Spotify" reel Abel
+/// picked. Its order:
 ///
-///   the system's own bar: the greeting, Upgrade, the profile circle
+///   "Good evening, Abel", Upgrade and the photo on one line
 ///   one field to type into
-///   "Keep creating" -- what you made, in a row
-///   "Start with a tool" -- the four things, two by two, a picture on each
-///   one big card for the thing worth pushing
-///
-/// The pictures on the tiles and the big card are his (asset names in the
-/// tiles below); until each exists the tile shows its symbol on a soft
-/// circle, and nothing pretends to be art.
+///   "Pick up where you left off" -- what you made, as big covers
+///   the next video, its button beside the title
+///   what is trending, the templates, posting every day
 ///
 /// It promotes and never warns (his call, 15 Sep 2026). What is wrong
 /// reaches him as a badge on the You tab.
@@ -75,34 +71,30 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // No heading drawn here any more. "Home" is the navigation
-                // bar's own title in iOS 26's inlineLarge mode, which puts it
-                // on the SAME LINE as Upgrade and the profile circle (Abel,
-                // 23 Sep 2026: "i want the Home and profile thing on the home
-                // page to be the same line") and still shrinks away as the
-                // page scrolls, which is what he asked for before it.
-                // Room between the bar and the field. At 6 they touched
-                // (Abel, 24 Sep 2026: "there is no gap b/n describe video and
-                // the home and profile thing"), and the title still shares
-                // the bar's line, which is the part he wanted kept.
-                // The next video, first, when one is on its way out (Abel,
-                // 7 Nov 2026: the Studio design). Without a generator or
-                // anything scheduled, the old card stays at the bottom.
+                // The redesign Abel approved on 27 Nov 2026: a greeting, the
+                // field, your own videos first as big covers, the next video
+                // with its button beside the title, then what is trending.
+                HomeGreeting(hasVideos: loadedVideos == nil || !videos.isEmpty || !session.uploads.isEmpty)
+                    .padding(.top, 8)
+                    .entrance(1)
+
+                askField
+                    .padding(.top, 16)
+                    .entrance(1)
+
+                keepCreating
+                    .padding(.top, 16)
+                    .entrance(1)
+
                 if let next = heroNext {
                     NavigationLink { PlanView() } label: {
                         UpNextCard(post: next, timezone: brandTimeZone)
                     }
                     .buttonStyle(SoftPressStyle())
-                    .padding(.top, 8)
-                    .entrance(1)
+                    .padding(.top, 24)
+                    .entrance(2)
                 }
 
-                askField
-                    .padding(.top, heroNext == nil ? 20 : 16)
-                    .entrance(1)
-
-                // The approved Home (Abel, 10 Nov 2026): what is trending, the
-                // templates, your videos, then the daily-posting row.
                 HomeTrendingSection()
                     .padding(.top, 28)
                     .entrance(2)
@@ -113,24 +105,6 @@ struct HomeView: View {
                 HomeTemplateStrip()
                     .padding(.top, 12)
                     .entrance(2)
-
-                HomeHeader(title: "Your videos", trailing: "Library") {
-                    session.push(.library)
-                }
-                .padding(.top, 30)
-
-                Group {
-                    if loadedVideos == nil {
-                        RoundedRectangle(cornerRadius: Style.rowCard, style: .continuous)
-                            .fill(Color.track)
-                            .frame(height: 96)
-                            .breathing()
-                    } else {
-                        keepCreating
-                    }
-                }
-                .padding(.top, 12)
-                .entrance(2)
 
                 // A running series stays a card; before one there is the row.
                 Group {
@@ -151,23 +125,10 @@ struct HomeView: View {
             .padding(.bottom, 32)
         }
         .background(Color.canvas.ignoresSafeArea().dismissesKeyboardOnTap())
-        // The top is the system's: the greeting as an inline-large title,
-        // Upgrade and the profile circle beside it, nothing else (Abel,
-        // 23 Sep 2026: "keep the home top things native... the pro and
-        // profile thing with native is enough").
-        .tabChrome(
-            title: "Home",
-            mode: .inlineLarge,
-            trailing: AnyView(
-                HStack(spacing: 14) {
-                    if session.subscription?.isPro != true {
-                        Button("Upgrade") { session.showingPaywall = true }
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    SettingsAvatarButton()
-                }
-            )
-        )
+        // The greeting, Upgrade and the photo are one row the page draws
+        // (`HomeGreeting`): the system's title truncated "Good afternoon,
+        // Abel" beside Upgrade. So the bar steps aside on Home.
+        .tabChrome(title: "Home", mode: .hidden)
         .task {
             await session.refreshConnectedProviders()
             await session.refreshConnectable()
@@ -296,14 +257,16 @@ struct HomeView: View {
     private var keepCreating: some View {
         if loadedVideos == nil {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(0..<4, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: 14, style: .continuous)
+                HStack(spacing: 12) {
+                    ForEach(0..<3, id: \.self) { _ in
+                        RoundedRectangle(cornerRadius: Cover.radius, style: .continuous)
                             .fill(Color.track)
-                            .frame(width: 104, height: 184)
+                            .frame(width: Cover.width, height: Cover.height)
                     }
                 }
+                .padding(.horizontal, Style.gutter)
             }
+            .padding(.horizontal, -Style.gutter)
             .breathing()
         } else if videos.isEmpty && session.uploads.isEmpty {
             NavigationLink { StudioFlowView() } label: {
@@ -332,7 +295,7 @@ struct HomeView: View {
             .buttonStyle(SoftPressStyle())
         } else {
             ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 10) {
+                HStack(alignment: .top, spacing: 12) {
                     ForEach(session.uploads) { upload in
                         UploadCard(upload: upload)
                     }
@@ -439,27 +402,64 @@ private struct ManageLibraryCard: View {
     }
 }
 
-/// One made video in the row: its frame, and its words under it.
+/// A big cover in "Pick up where you left off" (the 27 Nov 2026 redesign):
+/// the video's frame, where it is at the top right, its words over the bottom.
+private enum Cover {
+    static let width: CGFloat = 150
+    static let height: CGFloat = width * 16 / 9
+    static let radius: CGFloat = Style.bigCard
+}
+
+private struct CoverCard<Picture: View>: View {
+    let title: String
+    let chip: AnyView
+    var playable = false
+    @ViewBuilder let picture: () -> Picture
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            picture()
+                .frame(width: Cover.width, height: Cover.height)
+            LinearGradient(colors: [.black.opacity(0), .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
+                .allowsHitTesting(false)
+            if playable {
+                Image(systemName: "play.fill")
+                    .font(.system(size: 17))
+                    .foregroundStyle(.black)
+                    .frame(width: 44, height: 44)
+                    .background(.white.opacity(0.9), in: Circle())
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            Text(title)
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
+                .lineLimit(2)
+                .multilineTextAlignment(.leading)
+                .padding(12)
+        }
+        .frame(width: Cover.width, height: Cover.height)
+        .overlay(alignment: .topTrailing) { chip.padding(8) }
+        .clipShape(RoundedRectangle(cornerRadius: Cover.radius, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: Cover.radius, style: .continuous))
+    }
+}
+
+/// One made video in the row.
 private struct RecentVideoCard: View {
     let post: BoardPost
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            PostThumb(media: post.media, stage: post.stage, width: 104)
-                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay(alignment: .bottomLeading) {
-                    if post.stage != .published {
-                        StageChip(stage: post.stage, compact: true)
-                            .background(.regularMaterial, in: Capsule())
-                            .padding(6)
-                    }
-                }
-            Text(post.hook.isEmpty ? "Untitled" : post.hook)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .frame(width: 104, alignment: .leading)
+        CoverCard(
+            title: post.hook.isEmpty ? "Untitled" : post.hook,
+            chip: AnyView(
+                StageChip(stage: post.stage, compact: true)
+                    .background(.regularMaterial, in: Capsule())
+            ),
+            playable: post.media != nil
+        ) {
+            PostThumb(media: post.media, stage: post.stage, width: Cover.width)
         }
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(post.stage.title): \(post.hook)")
     }
 }
@@ -469,32 +469,25 @@ private struct UploadCard: View {
     let upload: AppSession.LocalUpload
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            ZStack {
-                if let poster = upload.poster {
-                    Image(uiImage: poster).resizable().scaledToFill()
-                } else {
-                    Color.track
-                }
-            }
-            .frame(width: 104, height: 184)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
-            .overlay(alignment: .bottomLeading) {
+        CoverCard(
+            title: upload.caption.isEmpty ? "New video" : upload.caption,
+            chip: AnyView(
                 Text("Uploading")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.primary)
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(.regularMaterial, in: Capsule())
-                    .padding(6)
+            )
+        ) {
+            if let poster = upload.poster {
+                Image(uiImage: poster).resizable().scaledToFill()
+            } else {
+                Color.track
             }
-            .breathing()
-            Text(upload.caption.isEmpty ? "New video" : upload.caption)
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(.primary)
-                .lineLimit(1)
-                .frame(width: 104, alignment: .leading)
         }
+        .breathing()
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel("Uploading: \(upload.caption)")
     }
 }
@@ -661,76 +654,62 @@ private struct UpNextCard: View {
         }
     }
 
+    /// What the button beside the title says: Review when it waits for you.
+    private var action: (symbol: String?, title: String) {
+        post.status == .needsApproval ? ("checkmark", "Review") : (nil, "Open")
+    }
+
+    /// One row, the button beside the title (the 27 Nov 2026 redesign, from
+    /// her "play right beside the title"): the day, the time and the hook,
+    /// then the purple pill. The whole card is the tap.
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(alignment: .firstTextBaseline) {
-                Text("UP NEXT")
+        HStack(spacing: 14) {
+            VStack(spacing: 0) {
+                Text(day.weekday)
+                    .font(.caption2.weight(.bold))
+                    .foregroundStyle(.secondary)
+                Text(day.number)
+                    .font(.system(size: 26, weight: .bold, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(.primary)
+            }
+            .frame(width: 58, height: 62)
+            .background(Color.track, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text(time.map { "UP NEXT · \($0)" } ?? "UP NEXT")
                     .font(.caption2.weight(.heavy))
-                    .kerning(1.2)
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 8)
-                if let time {
-                    Text(time)
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            HStack(alignment: .top, spacing: 14) {
-                VStack(spacing: 0) {
-                    Text(day.weekday)
-                        .font(.caption2.weight(.bold))
-                        .foregroundStyle(.secondary)
-                    Text(day.number)
-                        .font(.system(size: 26, weight: .bold, design: .rounded))
-                        .monospacedDigit()
-                        .foregroundStyle(.primary)
-                }
-                .frame(width: 58, height: 62)
-                .background(Color.track, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-
-                VStack(alignment: .leading, spacing: 5) {
-                    if let pillar = post.pillar?.name, !pillar.isEmpty {
-                        Text(pillar)
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-                    Text(post.hook.isEmpty ? "A post from your plan" : post.hook)
-                        .font(.headline)
-                        .foregroundStyle(.primary)
-                        .lineLimit(3)
-                        .multilineTextAlignment(.leading)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
-
-            Divider()
-
-            HStack(spacing: 8) {
-                Image(systemName: standing.symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
-                    .frame(width: 16)
-                Text(standing.text)
-                    .font(.caption)
+                    .kerning(1.0)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                Spacer(minLength: 8)
-                Text("Open")
-                    .font(.caption.weight(.semibold))
+                Text(post.hook.isEmpty ? "A post from your plan" : post.hook)
+                    .font(.system(size: 17, weight: .semibold))
                     .foregroundStyle(.primary)
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.bold))
-                    .foregroundStyle(.tertiary)
+                    .lineLimit(2)
+                    .multilineTextAlignment(.leading)
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 5) {
+                if let symbol = action.symbol {
+                    Image(systemName: symbol)
+                }
+                Text(action.title)
+            }
+            .font(.system(size: 16, weight: .bold))
+            .foregroundStyle(Theme.onAccent)
+            .padding(.horizontal, 16)
+            .frame(height: 44)
+            .background(Theme.accent, in: Capsule())
+            .fixedSize()
         }
         .padding(16)
         .frame(maxWidth: .infinity, alignment: .leading)
         .raisedCard(radius: Style.bigCard)
         .contentShape(RoundedRectangle(cornerRadius: Style.bigCard, style: .continuous))
-        .accessibilityElement(children: .combine)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Up next, \(day.weekday) \(day.number)\(time.map { " at \($0)" } ?? ""): \(post.hook). \(standing.text)")
+        .accessibilityHint(action.title)
     }
 }
 

@@ -1,13 +1,19 @@
 /**
- * "Trending today" for the Explore tab (Abel, 3 Nov 2026).
+ * "Trending today" for Home and Explore (Abel, 3 Nov 2026).
  *
  * Looked up on the web once a day per country and kept in `daily_trends`, so
  * everyone in a country shares one search. Returns `{ items: [{ kind, title,
- * why, idea }] }`; an empty list when nothing could be found, never an error
- * the app has to show.
+ * why, idea, image? }] }`.
+ *
+ * 27 Nov 2026 (Abel): every trend has a picture, like the rows in her Spotify
+ * redesign, and the list is never empty. The search runs through OpenRouter
+ * (Claude with web search) once its key is set -- the OpenAI credit ran out on
+ * 10 Nov and no trend was saved after the 8th. Pictures come from OpenRouter's
+ * picture model after the list is answered and are saved into the same row.
+ * When today's search finds nothing, the latest saved day is shown instead.
  */
 
-import { createClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
+import { createClient, type SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2.47.10";
 import { fail, json, preflight } from "../_shared/http.ts";
 import { MODELS } from "../_shared/route.ts";
 import { recordUsage } from "../_shared/usage.ts";
@@ -16,12 +22,19 @@ const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
 const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const OPENAI_KEY = Deno.env.get("OPENAI_API_KEY") ?? "";
+const OPENROUTER_KEY = Deno.env.get("OPENROUTER_API_KEY") ?? "";
+/** Public, so the app shows the pictures by URL. */
+const PICTURE_BUCKET = "samples";
+
+declare const EdgeRuntime: { waitUntil(promise: Promise<unknown>): void } | undefined;
 
 interface Trend {
   kind: string;
   title: string;
   why: string;
   idea: string;
+  /** Its picture's public URL. "" while it is being made or when it failed. */
+  image?: string;
 }
 
 const KINDS = ["Sound", "Format", "Challenge", "Topic"];
@@ -57,7 +70,49 @@ function readTrends(text: string): Trend[] {
   }
 }
 
-async function lookUp(region: string, zone: string, onUsage: (usage: unknown, searches: number) => Promise<void>): Promise<Trend[]> {
+function instructions(region: string, zone: string): string {
+  return [
+    `Today is ${today(zone)}. Search the web for what is trending RIGHT NOW for short-form creators on TikTok, Instagram Reels and YouTube Shorts, for an audience in ${region} (and worldwide where that matters).`,
+    "Find 6 things a creator could post about today: trending sounds, video formats, challenges and topics people are making videos about. Only things that are current this week; nothing from earlier years.",
+    'JSON only, no other text: {"items":[{"kind":"Sound|Format|Challenge|Topic","title":"short name, under 6 words","why":"one plain sentence on why it is moving now","idea":"one plain sentence on a video a creator could make with it"}]}',
+    "No links, no citations, no markdown.",
+  ].join("\n");
+}
+
+type OnUsage = (model: string, usage: unknown, searches: number) => Promise<void>;
+
+/** Claude with OpenRouter's web search. */
+async function lookUpOpenRouter(region: string, zone: string, onUsage: OnUsage): Promise<Trend[]> {
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: MODELS.think,
+      plugins: [{ id: "web", max_results: 8 }],
+      messages: [
+        { role: "system", content: instructions(region, zone) },
+        { role: "user", content: "What is trending for creators today?" },
+      ],
+    }),
+    signal: AbortSignal.timeout(90_000),
+  });
+  if (!response.ok) {
+    console.error("trends openrouter", response.status, (await response.text().catch(() => "")).slice(0, 300));
+    return [];
+  }
+  const body = await response.json();
+  await onUsage(MODELS.think, body.usage, 1).catch(() => {});
+  return readTrends(String(body.choices?.[0]?.message?.content ?? ""));
+}
+
+async function lookUp(region: string, zone: string, onUsage: OnUsage): Promise<Trend[]> {
+  if (OPENROUTER_KEY) {
+    const found = await lookUpOpenRouter(region, zone, onUsage).catch((error) => {
+      console.error("trends openrouter", error instanceof Error ? error.message : error);
+      return [] as Trend[];
+    });
+    if (found.length > 0) return found;
+  }
   if (!OPENAI_KEY) return [];
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
@@ -67,12 +122,7 @@ async function lookUp(region: string, zone: string, onUsage: (usage: unknown, se
       reasoning: { effort: "low" },
       tools: [{ type: "web_search", user_location: { type: "approximate", country: region, timezone: zone } }],
       tool_choice: "required",
-      instructions: [
-        `Today is ${today(zone)}. Search the web for what is trending RIGHT NOW for short-form creators on TikTok, Instagram Reels and YouTube Shorts, for an audience in ${region} (and worldwide where that matters).`,
-        "Find 6 things a creator could post about today: trending sounds, video formats, challenges and topics people are making videos about. Only things that are current this week; nothing from earlier years.",
-        'JSON only, no other text: {"items":[{"kind":"Sound|Format|Challenge|Topic","title":"short name, under 6 words","why":"one plain sentence on why it is moving now","idea":"one plain sentence on a video a creator could make with it"}]}',
-        "No links, no citations, no markdown.",
-      ].join("\n"),
+      instructions: instructions(region, zone),
       input: "What is trending for creators today?",
     }),
   });
@@ -89,8 +139,71 @@ async function lookUp(region: string, zone: string, onUsage: (usage: unknown, se
       for (const part of item.content ?? []) if (part.type === "output_text") text += part.text;
     }
   }
-  await onUsage(body.usage, searches).catch(() => {});
+  await onUsage(MODELS.web, body.usage, searches).catch(() => {});
   return readTrends(text);
+}
+
+/** One square picture for a trend, as a frame of the video it suggests,
+ *  kept in public storage. Returns its URL, or "" when none came back. */
+async function picture(trend: Trend, path: string, admin: SupabaseClient): Promise<string> {
+  if (!OPENROUTER_KEY) return "";
+  const prompt = [
+    "A square cover picture for a short vertical video, shown as a small thumbnail in a list.",
+    `The trend: ${trend.title}. ${trend.why}`,
+    `The video: ${trend.idea}`,
+    "Make it look like a real frame from that video: one clear subject, strong light and colour, easy to read at a small size.",
+    "No words, letters, logos or watermarks. Any people are clearly adults, and no real celebrities.",
+  ].join("\n");
+  const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: Deno.env.get("OPENROUTER_IMAGE_MODEL") ?? "google/gemini-nano-banana-2.1",
+      modalities: ["image", "text"],
+      image_config: { aspect_ratio: "1:1" },
+      messages: [{ role: "user", content: prompt }],
+    }),
+    signal: AbortSignal.timeout(100_000),
+  });
+  const body = await response.json().catch(() => null);
+  const url: string | undefined = body?.choices?.[0]?.message?.images?.[0]?.image_url?.url;
+  if (!response.ok || !url || !url.includes(",")) {
+    console.error("trends picture", response.status, JSON.stringify(body).slice(0, 200));
+    return "";
+  }
+  const bytes = Uint8Array.from(atob(url.split(",")[1]!), (ch) => ch.charCodeAt(0));
+  const { error } = await admin.storage.from(PICTURE_BUCKET).upload(path, bytes, { contentType: "image/png", upsert: true });
+  if (error) {
+    console.error("trends picture upload", error.message);
+    return "";
+  }
+  return admin.storage.from(PICTURE_BUCKET).getPublicUrl(path).data.publicUrl;
+}
+
+/** Makes the pictures a saved day is missing and writes them into its row.
+ *  The items are first marked with "" so a second visitor does not start the
+ *  same pictures again. */
+async function addPictures(admin: SupabaseClient, day: string, region: string, items: Trend[]): Promise<void> {
+  const missing = items.map((item, index) => ({ item, index })).filter(({ item }) => item.image === undefined);
+  if (missing.length === 0) return;
+  const marked = items.map((item) => ({ ...item, image: item.image ?? "" }));
+  await admin.from("daily_trends").update({ items: marked }).eq("day", day).eq("region", region);
+  const made = await Promise.all(missing.map(({ item, index }) =>
+    picture(item, `trends/${day}-${region}-${index}-${crypto.randomUUID().slice(0, 8)}.png`, admin)
+      .catch(() => "")
+  ));
+  const { data: fresh } = await admin.from("daily_trends").select("items").eq("day", day).eq("region", region).maybeSingle();
+  const current = (fresh?.items as Trend[] | null) ?? marked;
+  missing.forEach(({ index }, n) => {
+    if (current[index] && made[n]) current[index] = { ...current[index], image: made[n] };
+  });
+  await admin.from("daily_trends").update({ items: current }).eq("day", day).eq("region", region);
+}
+
+/** Runs after the answer has gone back, so nobody waits on the pictures. */
+function inBackground(work: Promise<unknown>): void {
+  const guarded = work.catch((error) => console.error("trends background", error instanceof Error ? error.message : error));
+  if (typeof EdgeRuntime !== "undefined") EdgeRuntime.waitUntil(guarded);
 }
 
 Deno.serve(async (request) => {
@@ -109,24 +222,51 @@ Deno.serve(async (request) => {
 
     const admin = createClient(SUPABASE_URL, SERVICE_KEY);
     const { data: cached } = await admin.from("daily_trends").select("items").eq("day", day).eq("region", region).maybeSingle();
-    if (cached?.items) return json({ items: cached.items });
+    if (Array.isArray(cached?.items) && cached.items.length > 0) {
+      inBackground(addPictures(admin, day, region, cached.items as Trend[]));
+      return json({ items: cached.items });
+    }
 
-    const items = await lookUp(region, zone, async (usage, searches) => {
-      const used = usage as { input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number } } | null;
+    const items = await lookUp(region, zone, async (model, usage, searches) => {
+      // OpenRouter answers in chat-completions counts, OpenAI's Responses in its own.
+      const used = usage as {
+        input_tokens?: number; output_tokens?: number; input_tokens_details?: { cached_tokens?: number };
+        prompt_tokens?: number; completion_tokens?: number;
+      } | null;
       await recordUsage(admin, {
         userId: auth.user!.id,
         kind: "trends",
-        model: MODELS.web,
+        model,
         usage: used
-          ? { prompt_tokens: used.input_tokens, completion_tokens: used.output_tokens, prompt_tokens_details: { cached_tokens: used.input_tokens_details?.cached_tokens ?? 0 } }
+          ? {
+            prompt_tokens: used.prompt_tokens ?? used.input_tokens,
+            completion_tokens: used.completion_tokens ?? used.output_tokens,
+            prompt_tokens_details: { cached_tokens: used.input_tokens_details?.cached_tokens ?? 0 },
+          }
           : null,
         searches,
       });
     });
     if (items.length > 0) {
       await admin.from("daily_trends").upsert({ day, region, items }, { onConflict: "day,region", ignoreDuplicates: true });
+      inBackground(addPictures(admin, day, region, items));
+      return json({ items });
     }
-    return json({ items });
+
+    // Nothing found today: the latest day saved for this country, then for
+    // anywhere, so "Trending today" is never empty (Abel, 27 Nov 2026).
+    for (const scoped of [true, false]) {
+      const all = admin.from("daily_trends").select("day, region, items");
+      const { data: latest } = await (scoped ? all.eq("region", region) : all)
+        .order("day", { ascending: false })
+        .limit(1)
+        .maybeSingle();
+      if (Array.isArray(latest?.items) && latest.items.length > 0) {
+        inBackground(addPictures(admin, latest.day, latest.region, latest.items as Trend[]));
+        return json({ items: latest.items });
+      }
+    }
+    return json({ items: [] });
   } catch (error) {
     return fail(error);
   }

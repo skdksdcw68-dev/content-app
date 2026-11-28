@@ -246,6 +246,7 @@ private struct TabShellChrome: View {
             .toolbar {
                 if let leading = chrome.leading {
                     ToolbarItem(placement: .topBarLeading) { leading }
+                        .sharedBackgroundVisibility(chrome.plainLeading ? .hidden : .automatic)
                 }
                 if let trailing = chrome.trailing {
                     ToolbarItem(placement: .topBarTrailing) { trailing }

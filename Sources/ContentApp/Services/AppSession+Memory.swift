@@ -8,14 +8,23 @@ struct MemoryNote: Decodable, Identifiable, Hashable, Sendable {
     let note: String
 }
 
-/// One card under "Trending today" on Explore, from the `trends` function:
-/// looked up on the web once a day per country and shared by everyone there.
-struct TrendCard: Decodable, Identifiable, Hashable, Sendable {
+/// One card under "Trending today" on Home and Explore, from the `trends`
+/// function: looked up on the web once a day per country and shared by
+/// everyone there.
+struct TrendCard: Codable, Identifiable, Hashable, Sendable {
     let kind: String
     let title: String
     let why: String
     let idea: String
+    /// Its picture, made by the server after the list (27 Nov 2026). Missing
+    /// or empty until it is ready.
+    var image: String?
     var id: String { kind + title }
+
+    var imageURL: URL? {
+        guard let image, !image.isEmpty else { return nil }
+        return URL(string: image)
+    }
 }
 
 /// The two switches that live on the person's account rather than a brand:
@@ -83,6 +92,9 @@ extension AppSession {
         struct Response: Decodable {
             let items: [TrendCard]
         }
+        // The last list that came back, kept on the phone, so Trending is not
+        // empty when the network or the search fails (Abel, 27 Nov 2026).
+        let savedKey = "trends.last"
         do {
             let response: Response = try await client.functions.invoke(
                 "trends",
@@ -91,9 +103,16 @@ extension AppSession {
                     timezone: TimeZone.current.identifier
                 ))
             )
-            return response.items
-        } catch {
-            return []
-        }
+            if !response.items.isEmpty {
+                if let data = try? JSONEncoder().encode(response.items) {
+                    UserDefaults.standard.set(data, forKey: savedKey)
+                }
+                return response.items
+            }
+        } catch {}
+        guard let data = UserDefaults.standard.data(forKey: savedKey),
+              let saved = try? JSONDecoder().decode([TrendCard].self, from: data)
+        else { return [] }
+        return saved
     }
 }

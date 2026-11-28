@@ -69,6 +69,9 @@ struct TabChrome {
     var mode: Mode = .large
     var leading: AnyView?
     var trailing: AnyView?
+    /// The leading item without iOS 26's glass bubble: Home's greeting is
+    /// words, not a button.
+    var plainLeading = false
 }
 
 struct TabChromeKey: PreferenceKey {
@@ -98,10 +101,11 @@ extension View {
         title: String,
         mode: TabChrome.Mode = .large,
         leading: AnyView? = nil,
-        trailing: AnyView? = nil
+        trailing: AnyView? = nil,
+        plainLeading: Bool = false
     ) -> some View {
         modifier(TabChromeModifier(
-            chrome: TabChrome(title: title, mode: mode, leading: leading, trailing: trailing)
+            chrome: TabChrome(title: title, mode: mode, leading: leading, trailing: trailing, plainLeading: plainLeading)
         ))
     }
 }

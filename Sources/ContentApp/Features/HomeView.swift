@@ -35,7 +35,14 @@ struct HomeView: View {
     /// The intro plays once, the first time Home opens (Netro, 19 Oct 2026).
     @AppStorage("home.intro.seen") private var introSeen = false
 
+    /// What the chips at the top show.
+    @State private var filter: HomeFilter = .all
+    /// Trending today, nil while it loads.
+    @State private var trends: [TrendCard]?
+
     private var videos: [BoardPost] { loadedVideos ?? [] }
+
+    private var hasVideos: Bool { !videos.isEmpty || !session.uploads.isEmpty }
 
     /// The next thing due that has not gone out yet.
     private var nextUp: PlannedPost? {
@@ -71,64 +78,94 @@ struct HomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                // The redesign Abel approved on 27 Nov 2026: a greeting, the
-                // field, your own videos first as big covers, the next video
-                // with its button beside the title, then what is trending.
-                HomeGreeting(hasVideos: loadedVideos == nil || !videos.isEmpty || !session.uploads.isEmpty)
-                    .padding(.top, 8)
+                // The redesign Abel approved on 27 Nov 2026 (see HomeFeed):
+                // the greeting is in the bar; under it what the covers are
+                // for, the chips, the field, the covers, the next video, and
+                // what is trending in one calm card.
+                Text(loadedVideos == nil ? " " : (hasVideos ? "Pick up where you left off" : "Start with one of these"))
+                    .font(.system(size: 17))
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 2)
+                    .entrance(1)
+
+                HomeChips(filter: $filter, hasVideos: hasVideos)
+                    .padding(.top, 14)
                     .entrance(1)
 
                 askField
                     .padding(.top, 16)
                     .entrance(1)
 
-                keepCreating
-                    .padding(.top, 16)
-                    .entrance(1)
-
-                if let next = heroNext {
-                    NavigationLink { PlanView() } label: {
-                        UpNextCard(post: next, timezone: brandTimeZone)
-                    }
-                    .buttonStyle(SoftPressStyle())
-                    .padding(.top, 24)
-                    .entrance(2)
+                if filter != .trending {
+                    covers
+                        .padding(.top, 18)
+                        .entrance(1)
                 }
 
-                HomeTrendingSection()
-                    .padding(.top, 28)
-                    .entrance(2)
+                if filter == .all {
+                    nextCard
+                        .entrance(2)
+                }
 
-                HomeHeader(title: "Start from a template")
-                    .padding(.top, 30)
-
-                HomeTemplateStrip()
-                    .padding(.top, 12)
-                    .entrance(2)
+                if filter.showsTrending {
+                    HomeTrendingCard(trends: trends, limit: filter == .trending ? 8 : 5)
+                        .padding(.top, 32)
+                        .entrance(2)
+                }
 
                 // A running series stays a card; before one there is the row.
-                Group {
-                    if let plan = session.plan, plan.isSeries, !plan.isProposal {
-                        NavigationLink { PlanView() } label: {
-                            SeriesCard(title: plan.title, line: "Running. The next video is made and waits for your tap; the one after is written once it is out.", action: "Open")
+                if filter == .all {
+                    Group {
+                        if let plan = session.plan, plan.isSeries, !plan.isProposal {
+                            NavigationLink { PlanView() } label: {
+                                SeriesCard(title: plan.title, line: "Running. The next video is made and waits for your tap; the one after is written once it is out.", action: "Open")
+                            }
+                            .buttonStyle(SoftPressStyle())
+                        } else {
+                            // Abel, 5 Nov 2026: not "autopilot" or "turn on".
+                            PostForMeRow { startingSeries = true }
                         }
-                        .buttonStyle(SoftPressStyle())
-                    } else {
-                        // Abel, 5 Nov 2026: not "autopilot" or "turn on".
-                        PostForMeRow { startingSeries = true }
                     }
+                    .padding(.top, 24)
+                    .entrance(1)
                 }
-                .padding(.top, 30)
-                .entrance(1)
             }
             .screenGutter()
             .padding(.bottom, 32)
         }
         .background(Color.canvas.ignoresSafeArea().dismissesKeyboardOnTap())
-        // The greeting, Upgrade and the photo are one row the page draws
-        // (`HomeGreeting`): the system's title truncated "Good afternoon,
-        // Abel" beside Upgrade. So the bar steps aside on Home.
-        .tabChrome(title: "Home", mode: .hidden)
+        // The system's bar, with no title and no wall: the greeting on the
+        // left as plain words (the system's own title truncated "Good
+        // afternoon, Abel" beside Upgrade), Upgrade and the photo native on
+        // the right as before (Abel, 27 Nov 2026). All of it stays at the top.
+        .tabChrome(
+            title: "",
+            mode: .bare,
+            leading: AnyView(HomeGreetingTitle()),
+            trailing: AnyView(
+                HStack(spacing: 14) {
+                    if session.subscription?.isPro != true {
+                        Button("Upgrade") { session.showingPaywall = true }
+                            .font(.subheadline.weight(.semibold))
+                    }
+                    SettingsAvatarButton()
+                }
+            ),
+            plainLeading: true
+        )
+        .onChange(of: hasVideos) { _, has in
+            if !has && filter == .yours { filter = .all }
+        }
+        .task {
+            if trends == nil { trends = await session.trends() }
+            // The server makes the pictures after the list: look once more
+            // when they should be there.
+            if trends?.contains(where: { $0.imageURL == nil }) == true {
+                try? await Task.sleep(for: .seconds(30))
+                let again = await session.trends()
+                if !again.isEmpty { trends = again }
+            }
+        }
         .task {
             await session.refreshConnectedProviders()
             await session.refreshConnectable()
@@ -162,6 +199,7 @@ struct HomeView: View {
             await session.refreshConnectedProviders()
             await session.refreshConnectable()
             await session.refreshInspiration(force: true)
+            trends = await session.trends()
         }
         .sheet(isPresented: $planning, onDismiss: {
             // Pushed by value on the shell's stack, after the sheet is gone.
@@ -251,51 +289,21 @@ struct HomeView: View {
         .accessibilityHint("Describe the video you want to make")
     }
 
-    // MARK: - Keep creating
+    // MARK: - Covers
 
-    @ViewBuilder
-    private var keepCreating: some View {
-        if loadedVideos == nil {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 12) {
-                    ForEach(0..<3, id: \.self) { _ in
-                        RoundedRectangle(cornerRadius: Cover.radius, style: .continuous)
-                            .fill(Color.track)
-                            .frame(width: Cover.width, height: Cover.height)
+    /// Your videos first, then the templates, as big covers you swipe.
+    private var covers: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(alignment: .top, spacing: 12) {
+                if filter.showsYours {
+                    if loadedVideos == nil {
+                        ForEach(0..<2, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: HomeCoverSize.radius, style: .continuous)
+                                .fill(Color.track)
+                                .frame(width: HomeCoverSize.width, height: HomeCoverSize.height)
+                                .breathing()
+                        }
                     }
-                }
-                .padding(.horizontal, Style.gutter)
-            }
-            .padding(.horizontal, -Style.gutter)
-            .breathing()
-        } else if videos.isEmpty && session.uploads.isEmpty {
-            NavigationLink { StudioFlowView() } label: {
-                HStack(spacing: 14) {
-                    Image(systemName: "video.badge.plus")
-                        .font(.system(size: 20, weight: .semibold))
-                        .foregroundStyle(.primary)
-                        .frame(width: 46, height: 46)
-                        .background(Color.track, in: Circle())
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Post your first video")
-                            .font(.headline)
-                            .foregroundStyle(.primary)
-                        Text("Videos you make and post show up here.")
-                            .font(.subheadline)
-                            .foregroundStyle(.secondary)
-                    }
-                    Spacer(minLength: 8)
-                    Image(systemName: "chevron.right")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(.tertiary)
-                }
-                .padding(16)
-                .raisedCard(radius: Style.rowCard)
-            }
-            .buttonStyle(SoftPressStyle())
-        } else {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(alignment: .top, spacing: 12) {
                     ForEach(session.uploads) { upload in
                         UploadCard(upload: upload)
                     }
@@ -318,11 +326,42 @@ struct HomeView: View {
                         }
                     }
                 }
-                // Lets the row run to the screen's edges while the gutter
-                // stays on everything else.
-                .padding(.horizontal, Style.gutter)
+                if filter.showsTemplates {
+                    ForEach(HomeTemplate.all) { template in
+                        Button { session.push(template.route) } label: {
+                            HomeCover(
+                                title: template.title,
+                                subtitle: template.subtitle,
+                                tag: hasVideos ? AnyView(HomeCoverTag(text: "Template")) : nil
+                            ) {
+                                HomeTemplatePicture(template: template)
+                            }
+                        }
+                        .buttonStyle(SoftPressStyle())
+                        .accessibilityLabel("\(template.title). Make this")
+                    }
+                }
             }
-            .padding(.horizontal, -Style.gutter)
+            // Lets the row run to the screen's edges while the gutter
+            // stays on everything else.
+            .padding(.horizontal, Style.gutter)
+        }
+        .padding(.horizontal, -Style.gutter)
+    }
+
+    /// The next video with its button beside the title: Up next once one is
+    /// planned, the first video before anything is made.
+    @ViewBuilder
+    private var nextCard: some View {
+        if let next = heroNext {
+            NavigationLink { PlanView() } label: {
+                UpNextCard(post: next, timezone: brandTimeZone)
+            }
+            .buttonStyle(SoftPressStyle())
+            .padding(.top, 26)
+        } else if loadedVideos != nil && !hasVideos {
+            FirstVideoCard()
+                .padding(.top, 26)
         }
     }
 }
@@ -402,62 +441,17 @@ private struct ManageLibraryCard: View {
     }
 }
 
-/// A big cover in "Pick up where you left off" (the 27 Nov 2026 redesign):
-/// the video's frame, where it is at the top right, its words over the bottom.
-private enum Cover {
-    static let width: CGFloat = 150
-    static let height: CGFloat = width * 16 / 9
-    static let radius: CGFloat = Style.bigCard
-}
-
-private struct CoverCard<Picture: View>: View {
-    let title: String
-    let chip: AnyView
-    var playable = false
-    @ViewBuilder let picture: () -> Picture
-
-    var body: some View {
-        ZStack(alignment: .bottomLeading) {
-            picture()
-                .frame(width: Cover.width, height: Cover.height)
-            LinearGradient(colors: [.black.opacity(0), .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
-                .allowsHitTesting(false)
-            if playable {
-                Image(systemName: "play.fill")
-                    .font(.system(size: 17))
-                    .foregroundStyle(.black)
-                    .frame(width: 44, height: 44)
-                    .background(.white.opacity(0.9), in: Circle())
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-            Text(title)
-                .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
-                .lineLimit(2)
-                .multilineTextAlignment(.leading)
-                .padding(12)
-        }
-        .frame(width: Cover.width, height: Cover.height)
-        .overlay(alignment: .topTrailing) { chip.padding(8) }
-        .clipShape(RoundedRectangle(cornerRadius: Cover.radius, style: .continuous))
-        .contentShape(RoundedRectangle(cornerRadius: Cover.radius, style: .continuous))
-    }
-}
-
-/// One made video in the row.
+/// One made video in the row, as a big cover: where it is on the tag.
 private struct RecentVideoCard: View {
     let post: BoardPost
 
     var body: some View {
-        CoverCard(
+        HomeCover(
             title: post.hook.isEmpty ? "Untitled" : post.hook,
-            chip: AnyView(
-                StageChip(stage: post.stage, compact: true)
-                    .background(.regularMaterial, in: Capsule())
-            ),
-            playable: post.media != nil
+            subtitle: "Your video",
+            tag: AnyView(HomeCoverTag(text: post.stage.title))
         ) {
-            PostThumb(media: post.media, stage: post.stage, width: Cover.width)
+            PostThumb(media: post.media, stage: post.stage, width: HomeCoverSize.width)
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("\(post.stage.title): \(post.hook)")
@@ -469,16 +463,10 @@ private struct UploadCard: View {
     let upload: AppSession.LocalUpload
 
     var body: some View {
-        CoverCard(
+        HomeCover(
             title: upload.caption.isEmpty ? "New video" : upload.caption,
-            chip: AnyView(
-                Text("Uploading")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.primary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background(.regularMaterial, in: Capsule())
-            )
+            subtitle: "Your video",
+            tag: AnyView(HomeCoverTag(text: "Uploading"))
         ) {
             if let poster = upload.poster {
                 Image(uiImage: poster).resizable().scaledToFill()

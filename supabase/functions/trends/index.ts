@@ -35,7 +35,17 @@ interface Trend {
   idea: string;
   /** Its picture's public URL. "" while it is being made or when it failed. */
   image?: string;
+  /** When the picture was last tried, and how many times; a failed one is
+   *  tried again on a later visit, up to MAX_TRIES. */
+  triedAt?: string;
+  tries?: number;
+  /** Why the last try failed, kept here because the function logs are hard
+   *  to reach. */
+  pictureError?: string;
 }
+
+const MAX_TRIES = 3;
+const RETRY_AFTER_MS = 5 * 60_000;
 
 const KINDS = ["Sound", "Format", "Challenge", "Topic"];
 
@@ -143,17 +153,30 @@ async function lookUp(region: string, zone: string, onUsage: OnUsage): Promise<T
   return readTrends(text);
 }
 
-/** One square picture for a trend, as a frame of the video it suggests,
- *  kept in public storage. Returns its URL, or "" when none came back. */
-async function picture(trend: Trend, path: string, admin: SupabaseClient): Promise<string> {
-  if (!OPENROUTER_KEY) return "";
-  const prompt = [
-    "A square cover picture for a short vertical video, shown as a small thumbnail in a list.",
-    `The trend: ${trend.title}. ${trend.why}`,
-    `The video: ${trend.idea}`,
-    "Make it look like a real frame from that video: one clear subject, strong light and colour, easy to read at a small size.",
-    "No words, letters, logos or watermarks. Any people are clearly adults, and no real celebrities.",
-  ].join("\n");
+/** The two ways a trend's picture is asked for: the full one first, then a
+ *  plainer one that names only the kind of video, for when the first is
+ *  refused (a game, a brand, a song in the title). */
+function picturePrompts(trend: Trend): string[] {
+  const rules = "No words, letters, logos or watermarks. Any people are clearly adults, and no real celebrities.";
+  return [
+    [
+      "A square cover picture for a short vertical video, shown as a small thumbnail in a list.",
+      `The trend: ${trend.title}. ${trend.why}`,
+      `The video: ${trend.idea}`,
+      "Make it look like a real frame from that video: one clear subject, strong light and colour, easy to read at a small size.",
+      "If the trend names a game, film, brand, song or person, show the feeling of it instead, without their characters, logos or likeness.",
+      rules,
+    ].join("\n"),
+    [
+      `A square, colourful, cinematic still for a short social video in the "${trend.kind}" style: ${trend.idea}`,
+      "One clear subject, strong light, easy to read as a small thumbnail.",
+      rules,
+    ].join("\n"),
+  ];
+}
+
+/** One try at a picture. Returns its public URL, or throws with the reason. */
+async function pictureOnce(prompt: string, path: string, admin: SupabaseClient): Promise<string> {
   const response = await fetch("https://openrouter.ai/api/v1/chat/completions", {
     method: "POST",
     headers: { Authorization: `Bearer ${OPENROUTER_KEY}`, "Content-Type": "application/json" },
@@ -163,39 +186,70 @@ async function picture(trend: Trend, path: string, admin: SupabaseClient): Promi
       image_config: { aspect_ratio: "1:1" },
       messages: [{ role: "user", content: prompt }],
     }),
-    signal: AbortSignal.timeout(100_000),
+    signal: AbortSignal.timeout(60_000),
   });
   const body = await response.json().catch(() => null);
   const url: string | undefined = body?.choices?.[0]?.message?.images?.[0]?.image_url?.url;
   if (!response.ok || !url || !url.includes(",")) {
-    console.error("trends picture", response.status, JSON.stringify(body).slice(0, 200));
-    return "";
+    const said = body?.error?.message ?? body?.choices?.[0]?.message?.content ?? body?.choices?.[0]?.finish_reason ?? "";
+    throw new Error(`${response.status} ${String(said).slice(0, 140)}`);
   }
   const bytes = Uint8Array.from(atob(url.split(",")[1]!), (ch) => ch.charCodeAt(0));
   const { error } = await admin.storage.from(PICTURE_BUCKET).upload(path, bytes, { contentType: "image/png", upsert: true });
-  if (error) {
-    console.error("trends picture upload", error.message);
-    return "";
-  }
+  if (error) throw new Error(`upload: ${error.message}`);
   return admin.storage.from(PICTURE_BUCKET).getPublicUrl(path).data.publicUrl;
 }
 
+/** One square picture for a trend, as a frame of the video it suggests,
+ *  kept in public storage: the full prompt, then the plainer one. */
+async function picture(trend: Trend, path: string, admin: SupabaseClient): Promise<{ url: string; error?: string }> {
+  if (!OPENROUTER_KEY) return { url: "", error: "no OpenRouter key" };
+  let last = "";
+  for (const prompt of picturePrompts(trend)) {
+    try {
+      return { url: await pictureOnce(prompt, path, admin) };
+    } catch (error) {
+      last = error instanceof Error ? error.message : String(error);
+      console.error("trends picture", trend.title, last);
+    }
+  }
+  return { url: "", error: last.slice(0, 160) };
+}
+
+/** Whether a trend still needs its picture made now: never tried, or failed
+ *  a while ago and not yet tried MAX_TRIES times. */
+function needsPicture(item: Trend, now: number): boolean {
+  if (item.image) return false;
+  if (item.image === undefined || !item.triedAt) return true;
+  return (item.tries ?? 1) < MAX_TRIES && now - Date.parse(item.triedAt) > RETRY_AFTER_MS;
+}
+
 /** Makes the pictures a saved day is missing and writes them into its row.
- *  The items are first marked with "" so a second visitor does not start the
- *  same pictures again. */
+ *  The items are first marked as tried now, so a second visitor does not
+ *  start the same pictures again. */
 async function addPictures(admin: SupabaseClient, day: string, region: string, items: Trend[]): Promise<void> {
-  const missing = items.map((item, index) => ({ item, index })).filter(({ item }) => item.image === undefined);
+  const now = Date.now();
+  const missing = items.map((item, index) => ({ item, index })).filter(({ item }) => needsPicture(item, now));
   if (missing.length === 0) return;
-  const marked = items.map((item) => ({ ...item, image: item.image ?? "" }));
+  const stamp = new Date(now).toISOString();
+  const marked = items.map((item, index) =>
+    missing.some((m) => m.index === index)
+      ? { ...item, image: "", triedAt: stamp, tries: (item.tries ?? 0) + 1 }
+      : { ...item, image: item.image ?? "" }
+  );
   await admin.from("daily_trends").update({ items: marked }).eq("day", day).eq("region", region);
   const made = await Promise.all(missing.map(({ item, index }) =>
     picture(item, `trends/${day}-${region}-${index}-${crypto.randomUUID().slice(0, 8)}.png`, admin)
-      .catch(() => "")
+      .catch((error) => ({ url: "", error: String(error).slice(0, 160) }))
   ));
   const { data: fresh } = await admin.from("daily_trends").select("items").eq("day", day).eq("region", region).maybeSingle();
   const current = (fresh?.items as Trend[] | null) ?? marked;
   missing.forEach(({ index }, n) => {
-    if (current[index] && made[n]) current[index] = { ...current[index], image: made[n] };
+    const result = made[n];
+    if (!current[index] || !result) return;
+    current[index] = result.url
+      ? { ...current[index], image: result.url, pictureError: undefined }
+      : { ...current[index], pictureError: result.error };
   });
   await admin.from("daily_trends").update({ items: current }).eq("day", day).eq("region", region);
 }
